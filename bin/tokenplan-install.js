@@ -21,15 +21,16 @@
  * proxied networks.
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const PLUGIN_SPEC = "github:stgmt/omp-tokenplan-plugin";
 const PLUGIN_NAME = "omp-tokenplan-plugin";
 // Same rule as resolveBaseUrl in src/model.ts — keep the two in sync.
 const BASE_URL = process.env.TOKENPLAN_BASE_URL?.trim().replace(/\/+$/, "") || "https://tokenplan.aipomogator.ru/v1";
+const API_BASE = process.env.TOKENPLAN_OMP_API_URL?.trim().replace(/\/+$/, "") || BASE_URL.replace(/\/v1$/, "");
 
 function fail(message, code = 1) {
 	console.error(`tokenplan-install: ${message}`);
@@ -37,8 +38,9 @@ function fail(message, code = 1) {
 }
 
 function usage() {
-	console.log("Usage: tokenplan-install --token <api-key>");
-	console.log("       bunx github:stgmt/omp-tokenplan-plugin --token <api-key>");
+	console.log("Usage: tokenplan-install [--token <api-key>]");
+	console.log("       bunx github:stgmt/omp-tokenplan-plugin");
+	console.log("Without --token, opens the Tokenplan device login and stores the issued key.");
 }
 
 function parseToken(argv) {
@@ -98,6 +100,92 @@ function pluginInstalled() {
 	return false;
 }
 
+function sleep(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function openBrowser(url) {
+	const command = process.platform === "win32" ? "cmd" : process.platform === "darwin" ? "open" : "xdg-open";
+	const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+	try {
+		const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+		child.unref();
+	} catch {
+		// The URL is printed below; browser launch is best-effort.
+	}
+}
+
+async function postJSON(path, body) {
+	let response;
+	try {
+		response = await fetch(`${API_BASE}${path}`, {
+			method: "POST",
+			headers: { Accept: "application/json", "Content-Type": "application/json" },
+			body: JSON.stringify(body ?? {}),
+			signal: AbortSignal.timeout(15_000),
+		});
+	} catch (err) {
+		fail(`cannot reach ${API_BASE} — check network/proxy (${err.message})`);
+	}
+	let doc = null;
+	try {
+		doc = await response.json();
+	} catch {
+		// Keep the status; never echo a response body that may contain a secret.
+	}
+	return { response, doc };
+}
+
+async function loginWithDeviceFlow() {
+	const start = await postJSON("/api/omp/device/start", {});
+	if (!start.response.ok || !start.doc?.device_code || !start.doc?.user_code) {
+		fail(`device login start failed (HTTP ${start.response.status})`);
+	}
+	const url = new URL(start.doc.verification_url);
+	url.searchParams.set("user_code", start.doc.user_code);
+	console.log(`tokenplan-install: open ${url.toString()} and confirm the login`);
+	if (process.env.TOKENPLAN_NO_BROWSER !== "1") openBrowser(url.toString());
+
+	let interval = Math.max(1, Number(start.doc.interval) || 5) * 1000;
+	const deadline = Date.now() + Math.max(1, Number(start.doc.expires_in) || 600) * 1000;
+	while (Date.now() < deadline) {
+		await sleep(interval);
+		const poll = await postJSON("/api/omp/device/token", { device_code: start.doc.device_code });
+		if (poll.response.ok && poll.doc?.api_key) return poll.doc.api_key;
+		const code = poll.doc?.error;
+		if (code === "authorization_pending") continue;
+		if (code === "slow_down") {
+			interval += 5000;
+			continue;
+		}
+		if (code === "expired_token" || code === "access_denied") fail(`device login failed: ${code}`);
+		fail(`device login failed (HTTP ${poll.response.status})`);
+	}
+	fail("device login expired — run install again");
+}
+
+function storeCredential(token) {
+	const dir = mkdtempSync(join(tmpdir(), "tokenplan-auth-"));
+	const file = join(dir, "credential.json");
+	try {
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				credentials: [{ provider: "tokenplan", credential: { type: "api_key", key: token } }],
+			}),
+			{ mode: 0o600 },
+		);
+		omp(["auth", "import", file], "failed to store the device credential");
+	} finally {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// Temporary file cleanup is best-effort.
+		}
+	}
+}
+
 async function validateToken(token) {
 	let res;
 	try {
@@ -126,15 +214,16 @@ async function validateToken(token) {
 	return data;
 }
 
-const token = parseToken(process.argv.slice(2));
-if (!token) {
+const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
 	usage();
-	if (process.argv.some((a) => a === "--help" || a === "-h")) process.exit(0);
-	fail("no --token given");
+	process.exit(0);
 }
 
+let token = parseToken(argv);
+
 // 1. Install the plugin (skip if already registered — the spec's single
-//    command is idempotent so a re-run only refreshes the key).
+//    command is idempotent so a re-run only refreshes the credential).
 if (pluginInstalled()) {
 	console.log(`tokenplan-install: ${PLUGIN_NAME} already installed, skipping install step`);
 } else {
@@ -142,16 +231,20 @@ if (pluginInstalled()) {
 	omp(["plugin", "install", PLUGIN_SPEC], "plugin install failed");
 }
 
-// 2. Validate the key against the live gateway before persisting it.
+// 2. No --token: the same device flow used by /login tokenplan.
+if (!token) {
+	console.log("tokenplan-install: starting device login …");
+	token = await loginWithDeviceFlow();
+}
+
+// 3. Validate the key against the live gateway before persisting it.
 console.log("tokenplan-install: validating token against /v1/models …");
 const models = await validateToken(token);
 console.log(`tokenplan-install: gateway OK, ${models.length} model(s) in catalog`);
 
-// 3. Persist the key as the plugin's apiKey setting (global user scope).
-omp(
-	["plugin", "config", "set", PLUGIN_NAME, "apiKey", token],
-	"failed to store the API key in plugin settings",
-);
+// 4. Store the credential in OMP's auth store, the same place oauth.login
+//    persists it. This makes both inference and `omp usage` see the account.
+storeCredential(token);
 
 console.log("");
 console.log("tokenplan-install: done. In an OMP session type /model and pick a tokenplan model.");
