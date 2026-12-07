@@ -55,6 +55,120 @@ async function fetchModels(apiKey, baseUrl = resolveBaseUrl()) {
   return data.map((dto) => toProviderModel(dto));
 }
 
+// src/omp-api.ts
+var OMP_API_ENV = "TOKENPLAN_OMP_API_URL";
+var DEFAULT_OMP_API = "https://tokenplan.aipomogator.ru";
+var REQUEST_TIMEOUT_MS = 15000;
+function resolveOmpApiBaseUrl() {
+  return process.env[OMP_API_ENV]?.trim().replace(/\/+$/, "") || DEFAULT_OMP_API;
+}
+async function request(base, path, init, key) {
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  if (init.body !== undefined)
+    headers.set("Content-Type", "application/json");
+  if (key)
+    headers.set("Authorization", `Bearer ${key}`);
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      ...init,
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    });
+  } catch {
+    throw new Error("tokenplan API unavailable");
+  }
+  if (!response.ok) {
+    let body = {};
+    try {
+      body = await response.json();
+    } catch {}
+    throw new Error(body.error || body.message || `tokenplan API error ${response.status}`);
+  }
+  return await response.json();
+}
+async function startDevice(base) {
+  return request(base, "/api/omp/device/start", { method: "POST" });
+}
+async function pollDeviceToken(base, deviceCode) {
+  try {
+    const token = await request(base, "/api/omp/device/token", { method: "POST", body: JSON.stringify({ device_code: deviceCode }) });
+    return { token };
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "authorization_pending" || code === "slow_down")
+      return { pending: true };
+    throw error;
+  }
+}
+var defaultSleep = (ms) => {
+  const { promise, resolve } = Promise.withResolvers();
+  setTimeout(resolve, ms);
+  return promise;
+};
+async function loginWithDeviceFlow(base, callbacks) {
+  const start = await startDevice(base);
+  await callbacks.onAuth?.({
+    url: `${start.verification_url}?user_code=${encodeURIComponent(start.user_code)}`,
+    instructions: "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0432\u0445\u043E\u0434 \u0432 Telegram \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 Tokenplan"
+  });
+  callbacks.onProgress?.("\u041E\u0436\u0438\u0434\u0430\u044E \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435 \u0432\u0445\u043E\u0434\u0430\u2026");
+  const sleep = callbacks.sleep ?? defaultSleep;
+  const interval = Math.max(1, start.interval || 5) * 1000;
+  const deadline = Date.now() + Math.max(1, start.expires_in) * 1000;
+  while (Date.now() < deadline) {
+    const result = await pollDeviceToken(base, start.device_code);
+    if ("token" in result)
+      return result.token.api_key;
+    await sleep(interval);
+  }
+  throw new Error("expired_token");
+}
+async function fetchUsage(base, key) {
+  return request(base, "/api/omp/usage", { method: "GET" }, key);
+}
+function toUsageReport(usage) {
+  const amount = (window) => ({
+    used: window.used_percent,
+    limit: 100,
+    remaining: Math.max(0, 100 - window.used_percent),
+    usedFraction: Math.max(0, Math.min(1, window.used_percent / 100)),
+    remainingFraction: Math.max(0, Math.min(1, 1 - window.used_percent / 100)),
+    unit: "percent"
+  });
+  return {
+    provider: "tokenplan",
+    fetchedAt: Date.now(),
+    limits: [
+      {
+        id: "week",
+        label: "\u041D\u0435\u0434\u0435\u043B\u044F",
+        scope: { provider: "tokenplan", windowId: "week" },
+        window: {
+          id: "week",
+          label: "\u041D\u0435\u0434\u0435\u043B\u044F",
+          durationMs: 7 * 24 * 60 * 60 * 1000,
+          resetsAt: Date.parse(usage.weekly.resets_at)
+        },
+        amount: amount(usage.weekly)
+      },
+      {
+        id: "month",
+        label: "\u041C\u0435\u0441\u044F\u0446",
+        scope: { provider: "tokenplan", windowId: "month" },
+        window: {
+          id: "month",
+          label: "\u041C\u0435\u0441\u044F\u0446",
+          durationMs: 30 * 24 * 60 * 60 * 1000,
+          resetsAt: Date.parse(usage.monthly.resets_at)
+        },
+        amount: amount(usage.monthly)
+      }
+    ]
+  };
+}
+
 // src/settings.ts
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
@@ -117,9 +231,10 @@ async function tokenplanExtension(pi) {
   pi.setLabel("Tokenplan Gateway");
   const apiKey = resolveApiKey();
   const baseUrl = resolveBaseUrl();
+  const apiBaseUrl = resolveOmpApiBaseUrl();
   pi.registerProvider(PROVIDER, {
     baseUrl,
-    api: "openai-responses",
+    api: "openai-completions",
     authHeader: true,
     ...apiKey ? { apiKey } : {},
     models: [],
@@ -131,12 +246,15 @@ async function tokenplanExtension(pi) {
     oauth: {
       name: "Tokenplan",
       async login(callbacks) {
-        return callbacks.onPrompt({
-          message: "Tokenplan API key",
-          placeholder: "sk-..."
-        });
+        return loginWithDeviceFlow(apiBaseUrl, callbacks);
       },
       getApiKey: (credentials) => credentials
+    },
+    usage: {
+      id: PROVIDER,
+      async fetchUsage({ credential }) {
+        return toUsageReport(await fetchUsage(apiBaseUrl, credential));
+      }
     }
   });
 }
