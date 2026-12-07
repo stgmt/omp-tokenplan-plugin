@@ -70,6 +70,18 @@ export interface UsageReport {
 	limits: UsageLimit[];
 }
 
+/** Normalized credential OMP passes to a registered usage provider. */
+export interface UsageCredential {
+	type: "api_key" | "oauth";
+	apiKey?: string;
+	accessToken?: string;
+}
+
+/** Resolve the bearer token from OMP's usage credential, never from an object. */
+export function usageCredentialKey(credential: UsageCredential): string | undefined {
+	return credential.apiKey?.trim() || credential.accessToken?.trim() || undefined;
+}
+
 export interface DeviceLoginCallbacks {
 	onAuth?(info: { url: string; instructions?: string }): void | Promise<void>;
 	onProgress?(message: string): void;

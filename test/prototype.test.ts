@@ -76,7 +76,9 @@ test("SDK prototype logs in, sends Bearer, and maps weekly/monthly usage", async
 	const models = await registered!.config.fetchDynamicModels(key);
 	expect(models.map((model: any) => model.id)).toEqual(["deepseek-v4.1-flash"]);
 
-	const usage = await registered!.config.usage.fetchUsage({ credential: key });
+	const usage = await registered!.config.usage.fetchUsage({
+		credential: { type: "api_key", apiKey: key },
+	});
 	expect(usage.limits.map((limit: any) => limit.amount.used)).toEqual([24, 48]);
 	expect(usage.limits.map((limit: any) => limit.window.label)).toEqual(["Неделя", "Месяц"]);
 	expect(authHeaders).toContain("Bearer sk-test");

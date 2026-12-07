@@ -10,7 +10,9 @@ import {
 	loginWithDeviceFlow,
 	resolveOmpApiBaseUrl,
 	toUsageReport,
+	usageCredentialKey,
 	type DeviceLoginCallbacks,
+	type UsageCredential,
 	type UsageReport,
 } from "./omp-api.ts";
 
@@ -64,8 +66,10 @@ export async function registerPrototype(pi: PiLike, options: PrototypeOptions = 
 		},
 		usage: {
 			id: "tokenplan",
-			async fetchUsage({ credential }: { credential: string }): Promise<UsageReport> {
-				return toUsageReport(await fetchUsage(apiBase, credential));
+			async fetchUsage({ credential }: { credential: UsageCredential }): Promise<UsageReport | null> {
+				const key = usageCredentialKey(credential);
+				if (!key) return null;
+				return toUsageReport(await fetchUsage(apiBase, key));
 			},
 		},
 	});

@@ -62,6 +62,9 @@ var REQUEST_TIMEOUT_MS = 15000;
 function resolveOmpApiBaseUrl() {
   return process.env[OMP_API_ENV]?.trim().replace(/\/+$/, "") || DEFAULT_OMP_API;
 }
+function usageCredentialKey(credential) {
+  return credential.apiKey?.trim() || credential.accessToken?.trim() || undefined;
+}
 async function request(base, path, init, key) {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
@@ -253,7 +256,10 @@ async function tokenplanExtension(pi) {
     usage: {
       id: PROVIDER,
       async fetchUsage({ credential }) {
-        return toUsageReport(await fetchUsage(apiBaseUrl, credential));
+        const key = usageCredentialKey(credential);
+        if (!key)
+          return null;
+        return toUsageReport(await fetchUsage(apiBaseUrl, key));
       }
     }
   });
