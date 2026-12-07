@@ -2,87 +2,91 @@
 
 Oh My Pi provider plugin for the **tokenplan** gateway
 (`https://tokenplan.aipomogator.ru`). It registers a `tokenplan` provider
-(OpenAI Responses API, Bearer auth) and fetches the live model catalog
-from `GET /v1/models`. You pick the model in OMP's own `/model`.
+(OpenAI Chat Completions, Bearer auth), fetches the live model catalog from
+`GET /v1/models`, uses the shared Tokenplan device login for `/login
+tokenplan`, and shows weekly/monthly usage in `omp usage`.
 
 `TOKENPLAN_BASE_URL` replaces the gateway address (tests, staging), for
 example `TOKENPLAN_BASE_URL=http://127.0.0.1:3000/v1`. Unset or blank means
-production. The extension and the installer both follow it.
+production. `TOKENPLAN_OMP_API_URL` overrides the API root used by the device
+flow and usage endpoint; it defaults to the gateway origin.
 
 ## Requirements
 
-- Oh My Pi 17.3+ (`omp` on PATH)
-- A tokenplan API key
+- Network access to the official OMP installer (`https://omp.sh`); the installer
+  installs or finds Oh My Pi and does not need administrator rights
+- Oh My Pi (tested with OMP 19.4.8; no hard version pin)
+- A Tokenplan subscription
 
-## Install (two commands)
+## Install (one command)
 
 ```bash
-omp plugin install github:stgmt/omp-tokenplan-plugin
-bunx github:stgmt/omp-tokenplan-plugin --token <your-api-key>
+bunx github:stgmt/omp-tokenplan-plugin
 ```
 
-The second command is the plugin's own installer. It:
+The installer:
 
-1. checks the plugin is registered with OMP (installs it if not),
-2. validates the token against `GET /v1/models` — a rejected key is
-   never stored,
-3. persists the key as the plugin `apiKey` setting
-   (same thing `omp plugin config set omp-tokenplan-plugin apiKey <key>` does).
+1. installs Oh My Pi with the official `https://omp.sh` installer when `omp` is
+   absent, then installs `github:stgmt/omp-tokenplan-plugin` if it is not
+   registered yet (an existing installation is updated in place, not duplicated),
+2. starts the same device login used by `/login tokenplan`, prints the URL,
+   and waits for the Telegram/browser confirmation,
+3. validates the issued key against `GET /v1/models` before storing it,
+4. imports the key into OMP's auth store for `provider: tokenplan` — the same
+   place OMP stores the result of `/login tokenplan`.
 
-Key sources — stored settings win over the environment (`env` is the
-declared fallback, so a stale env var can't shadow a key you just set):
+The key is never printed, put in a URL, or written to installer logs. The
+temporary credential file is removed after import.
 
-| Priority | Source | How |
-|---|---|---|
-| 1 | Project override | `.omp/plugin-overrides.json` `settings.omp-tokenplan-plugin.apiKey` (also probed under `.claude`/`.codex`/`.gemini`) |
-| 2 | Global user config | `omp plugin config set omp-tokenplan-plugin apiKey <key>` (writes `~/.omp/plugins/omp-plugins.lock.json`, profile/XDG-aware) |
-| 3 | Env fallback | `export TOKENPLAN_API_KEY=sk-…` |
-| — | `/login tokenplan` in the TUI | interactive prompt; stored in OMP auth credentials — independent of the list above |
+Manual fallback for CI/headless:
 
-`secret: true` masks the key in `omp plugin config list` output only —
-it is stored as plaintext in the lock file. The key appears once on the
-installer's child-process command line (`omp plugin config set`); if your
-token contains cmd.exe metacharacters the installer still passes it safely
-(no shell is used), but process-list snapshots can see argv.
+```bash
+bunx github:stgmt/omp-tokenplan-plugin --token <api-key>
+```
+
+The manual path validates the key and imports it the same way. It does not
+create a second provider or a second credential store.
+
+## Login
+
+In an OMP session use `/login tokenplan`. The plugin calls the shared
+`POST /api/omp/device/start`, `approve`, and `token` endpoints; the installer
+uses the same backend. The Telegram session/cookie never enters OMP.
 
 ## Usage
 
-In an OMP session type `/model` and pick a `tokenplan/<model-id>` model.
-The plugin adds no slash command of its own.
-
-Reasoning defaults to `max` on tokenplan models. `/model` offers the
-other levels (`minimal` … `xhigh`), and a level you pick there wins.
-
-The provider uses OMP's `openai-responses` transport with
-`Authorization: Bearer <key>`. Prompt caching is handled by OMP core
-(`prompt_cache_key`), the plugin does not inject it manually.
+`omp usage` (optionally `omp usage --provider tokenplan`) shows exactly two
+rows: **Неделя** and **Месяц**. The weekly quota is 50% of the monthly quota;
+percentages are account-wide and deduplicated by account, not per device.
+No status bar and no `/tokenplan` command are registered.
 
 ## Fail-closed behavior
 
-No API key → the provider advertises no models and makes **zero**
-requests, so `/model` lists no tokenplan model; the install command above
-stores a key. A `/v1/models` fetch that fails (network, non-200, empty
-catalog) produces an error rather than stale or partial model metadata.
+No key or an invalid/revoked key means the provider advertises no models and
+makes **zero** model requests. A `/v1/models` failure produces an error rather
+than stale or partial model metadata; `/v1/models` and `/api/omp/usage`
+require `Authorization: Bearer`.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `src/extension.ts` | OMP extension entry: the `tokenplan` provider |
-| `src/model.ts` | `/v1/models` DTO → provider model mapping (pure, testable) |
-| `src/settings.ts` | API-key resolution: project override → global lock → env fallback |
-| `bin/tokenplan-install.js` | one-shot install + token store + live validation |
-| `dist/extension.js` | bundled extension (built by `bun run build`) |
+| `src/extension.ts` | OMP extension entry: `tokenplan` provider, oauth login, usage |
+| `src/omp-api.ts` | Device-flow HTTP client and usage mapping |
+| `src/model.ts` | `/v1/models` DTO → provider model mapping |
+| `src/settings.ts` | Optional apiKey fallback (project override → global lock → env) |
+| `bin/tokenplan-install.js` | installer: plugin install, device login, validation, auth import |
+| `dist/extension.js` | bundled extension, committed for git installs |
 
 ## Build
 
 ```bash
 bun run build    # bun build src/extension.ts → dist/extension.js
-bun test         # test/: address override and reasoning default; fetch reaches only 127.0.0.1
+bun test         # unit tests; fetch reaches only 127.0.0.1
 ```
 
-`dist/extension.js` is committed because OMP installs the plugin straight
-from the git repository — the bundle must load without a build step.
+`dist/extension.js` is committed because OMP installs the plugin straight from
+the git repository and the bundle must load without a build step.
 
 ## License
 
