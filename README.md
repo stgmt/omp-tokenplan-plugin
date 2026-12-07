@@ -13,7 +13,9 @@ flow and usage endpoint; it defaults to the gateway origin.
 
 ## Requirements
 
-- Oh My Pi on PATH (tested with OMP 19.4.8; no hard version pin)
+- Network access to the official OMP installer (`https://omp.sh`); the installer
+  installs or finds Oh My Pi and does not need administrator rights
+- Oh My Pi (tested with OMP 19.4.8; no hard version pin)
 - A Tokenplan subscription
 
 ## Install (one command)
@@ -24,8 +26,9 @@ bunx github:stgmt/omp-tokenplan-plugin
 
 The installer:
 
-1. installs `github:stgmt/omp-tokenplan-plugin` if it is not registered yet
-   (an existing installation is updated in place, not duplicated),
+1. installs Oh My Pi with the official `https://omp.sh` installer when `omp` is
+   absent, then installs `github:stgmt/omp-tokenplan-plugin` if it is not
+   registered yet (an existing installation is updated in place, not duplicated),
 2. starts the same device login used by `/login tokenplan`, prints the URL,
    and waits for the Telegram/browser confirmation,
 3. validates the issued key against `GET /v1/models` before storing it,

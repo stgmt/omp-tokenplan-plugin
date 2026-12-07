@@ -31,6 +31,52 @@ const PLUGIN_NAME = "omp-tokenplan-plugin";
 // Same rule as resolveBaseUrl in src/model.ts — keep the two in sync.
 const BASE_URL = process.env.TOKENPLAN_BASE_URL?.trim().replace(/\/+$/, "") || "https://tokenplan.aipomogator.ru/v1";
 const API_BASE = process.env.TOKENPLAN_OMP_API_URL?.trim().replace(/\/+$/, "") || BASE_URL.replace(/\/v1$/, "");
+let OMP_BIN = "omp";
+
+function ompCandidates() {
+	const candidates = ["omp"];
+	const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
+	if (process.platform === "win32") {
+		candidates.push(join(localAppData, "omp", "omp.exe"));
+	} else {
+		candidates.push(join(homedir(), ".local", "bin", "omp"));
+	}
+	if (process.env.PI_INSTALL_DIR) candidates.push(join(process.env.PI_INSTALL_DIR, "omp"));
+	return [...new Set(candidates)];
+}
+
+function findOmp() {
+	for (const candidate of ompCandidates()) {
+		const result = spawnSync(candidate, ["--version"], { stdio: "ignore", windowsHide: true });
+		if (!result.error && result.status === 0) return candidate;
+	}
+	return undefined;
+}
+
+function ensureOmp() {
+	const existing = findOmp();
+	if (existing) {
+		OMP_BIN = existing;
+		return;
+	}
+	console.log("tokenplan-install: Oh My Pi not found; running the official installer …");
+	const install =
+		process.platform === "win32"
+			? spawnSync(
+					"powershell",
+					["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://omp.sh/install.ps1 | iex"],
+					{ stdio: "inherit", windowsHide: true },
+				)
+			: spawnSync("sh", ["-c", "curl -fsSL https://omp.sh/install.sh | sh"], { stdio: "inherit" });
+	if (install.error || install.status !== 0) {
+		fail("could not install Oh My Pi — install it from https://omp.sh and rerun");
+	}
+	const installed = findOmp();
+	if (!installed) {
+		fail("Oh My Pi installed but not found in PATH; open a new terminal and rerun");
+	}
+	OMP_BIN = installed;
+}
 
 function fail(message, code = 1) {
 	console.error(`tokenplan-install: ${message}`);
@@ -73,7 +119,7 @@ function run(cmd, args) {
 }
 
 function omp(args, whatFailed) {
-	const res = run("omp", args);
+	const res = run(OMP_BIN, args);
 	if (!res) fail("`omp` is not on PATH — install Oh My Pi first");
 	if (res.status !== 0) fail(`${whatFailed} (omp exited ${res.status})`);
 }
@@ -222,8 +268,8 @@ if (argv.includes("--help") || argv.includes("-h")) {
 
 let token = parseToken(argv);
 
-// 1. Install the plugin (skip if already registered — the spec's single
-//    command is idempotent so a re-run only refreshes the credential).
+// 1. Install OMP when absent, then install/refresh the plugin.
+ensureOmp();
 if (pluginInstalled()) {
 	console.log(`tokenplan-install: ${PLUGIN_NAME} already installed, skipping install step`);
 } else {
