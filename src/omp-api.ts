@@ -177,12 +177,12 @@ export async function fetchUsage(base: string, key: string): Promise<UsageRespon
 }
 
 export async function listDevices(base: string, key: string): Promise<DeviceInfo[]> {
-	const body = await request<{ data: DeviceInfo[] }>(base, "/api/token/devices", { method: "GET" }, key);
+	const body = await request<{ data: DeviceInfo[] }>(base, "/api/omp/devices", { method: "GET" }, key);
 	return body.data;
 }
 
 export async function revokeDevice(base: string, key: string, tokenId: number): Promise<void> {
-	await request<{ revoked: boolean }>(base, `/api/token/${tokenId}`, { method: "DELETE" }, key);
+	await request<{ revoked: boolean }>(base, `/api/omp/devices/${tokenId}`, { method: "DELETE" }, key);
 }
 
 /** Map the Go usage response to OMP's UsageReport. Percent is relative to each quota. */
