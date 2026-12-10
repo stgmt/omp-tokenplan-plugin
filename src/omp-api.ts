@@ -118,8 +118,16 @@ async function request<T>(base: string, path: string, init: RequestInit, key?: s
 	return (await response.json()) as T;
 }
 
-export async function startDevice(base: string): Promise<DeviceStart> {
-	return request<DeviceStart>(base, "/api/client/device/start", { method: "POST" });
+export function defaultDeviceLabel(): string {
+	const host = process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? "host";
+	return `OMP · ${process.platform} · ${host}`;
+}
+
+export async function startDevice(base: string, label: string = defaultDeviceLabel()): Promise<DeviceStart> {
+	return request<DeviceStart>(base, "/api/auth/device/start", {
+		method: "POST",
+		body: JSON.stringify({ device_label: label }),
+	});
 }
 
 export async function pollDeviceToken(
@@ -129,7 +137,7 @@ export async function pollDeviceToken(
 	try {
 		const token = await request<DeviceToken>(
 			base,
-			"/api/client/device/token",
+			"/api/auth/device/token",
 			{ method: "POST", body: JSON.stringify({ device_code: deviceCode }) },
 		);
 		return { token };
@@ -173,16 +181,16 @@ export async function loginWithDeviceFlow(
 }
 
 export async function fetchUsage(base: string, key: string): Promise<UsageResponse> {
-	return request<UsageResponse>(base, "/api/client/usage", { method: "GET" }, key);
+	return request<UsageResponse>(base, "/api/account/usage", { method: "GET" }, key);
 }
 
 export async function listDevices(base: string, key: string): Promise<DeviceInfo[]> {
-	const body = await request<{ data: DeviceInfo[] }>(base, "/api/client/devices", { method: "GET" }, key);
+	const body = await request<{ data: DeviceInfo[] }>(base, "/api/account/devices", { method: "GET" }, key);
 	return body.data;
 }
 
 export async function revokeDevice(base: string, key: string, tokenId: number): Promise<void> {
-	await request<{ revoked: boolean }>(base, `/api/client/devices/${tokenId}`, { method: "DELETE" }, key);
+	await request<{ revoked: boolean }>(base, `/api/account/devices/${tokenId}`, { method: "DELETE" }, key);
 }
 
 /** Map the Go usage response to OMP's UsageReport. Percent is relative to each quota. */

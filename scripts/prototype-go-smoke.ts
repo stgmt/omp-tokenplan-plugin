@@ -22,7 +22,7 @@ const key = await registered!.config.oauth.login({
 	async onAuth(info: { url: string }) {
 		const code = new URL(info.url).searchParams.get("user_code");
 		if (!code) throw new Error("no user_code in verification URL");
-		const response = await fetch(`${base}/api/client/device/approve`, {
+		const response = await fetch(`${base}/api/auth/device/approve`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", "X-Test-User": "42" },
 			body: JSON.stringify({ user_code: code, device_label: "go-stub smoke" }),

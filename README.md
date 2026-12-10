@@ -50,7 +50,7 @@ create a second provider or a second credential store.
 ## Login
 
 In an OMP session use `/login tokenplan`. The plugin calls the shared
-`POST /api/client/device/start`, `approve`, and `token` endpoints; the installer
+`POST /api/auth/device/start`, `approve`, and `token` endpoints; the installer
 uses the same backend. The Telegram session/cookie never enters OMP.
 
 ## Usage
@@ -64,7 +64,7 @@ No status bar and no `/tokenplan` command are registered.
 
 No key or an invalid/revoked key means the provider advertises no models and
 makes **zero** model requests. A `/v1/models` failure produces an error rather
-than stale or partial model metadata; `/v1/models` and `/api/client/usage`
+than stale or partial model metadata; `/v1/models` and `/api/account/usage`
 require `Authorization: Bearer`.
 
 ## Layout

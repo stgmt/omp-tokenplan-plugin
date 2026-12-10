@@ -11,7 +11,7 @@ function mockApi(): string {
 		port: 0,
 		fetch(req) {
 			const url = new URL(req.url);
-			if (url.pathname === "/api/client/device/start") {
+			if (url.pathname === "/api/auth/device/start") {
 				return Response.json({
 					device_code: "device-code",
 					user_code: "CODE",
@@ -20,10 +20,10 @@ function mockApi(): string {
 					interval: 1,
 				});
 			}
-			if (url.pathname === "/api/client/device/token") {
+			if (url.pathname === "/api/auth/device/token") {
 				return Response.json({ api_key: "sk-test", token_id: 1, device_label: "test" });
 			}
-			if (url.pathname === "/api/client/usage") {
+			if (url.pathname === "/api/account/usage") {
 				authHeaders.push(req.headers.get("authorization") ?? "");
 				return Response.json({
 					account: { plan: "x10 (Про)", period_end: "2027-01-06T00:00:00Z" },

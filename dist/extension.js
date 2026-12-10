@@ -91,12 +91,19 @@ async function request(base, path, init, key) {
   }
   return await response.json();
 }
-async function startDevice(base) {
-  return request(base, "/api/client/device/start", { method: "POST" });
+function defaultDeviceLabel() {
+  const host = process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? "host";
+  return `OMP \xB7 ${process.platform} \xB7 ${host}`;
+}
+async function startDevice(base, label = defaultDeviceLabel()) {
+  return request(base, "/api/auth/device/start", {
+    method: "POST",
+    body: JSON.stringify({ device_label: label })
+  });
 }
 async function pollDeviceToken(base, deviceCode) {
   try {
-    const token = await request(base, "/api/client/device/token", { method: "POST", body: JSON.stringify({ device_code: deviceCode }) });
+    const token = await request(base, "/api/auth/device/token", { method: "POST", body: JSON.stringify({ device_code: deviceCode }) });
     return { token };
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
@@ -129,7 +136,7 @@ async function loginWithDeviceFlow(base, callbacks) {
   throw new Error("expired_token");
 }
 async function fetchUsage(base, key) {
-  return request(base, "/api/client/usage", { method: "GET" }, key);
+  return request(base, "/api/account/usage", { method: "GET" }, key);
 }
 function toUsageReport(usage) {
   const amount = (window) => ({

@@ -22,7 +22,7 @@
  */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -183,7 +183,9 @@ async function postJSON(path, body) {
 }
 
 async function loginWithDeviceFlow() {
-	const start = await postJSON("/api/client/device/start", {});
+	const start = await postJSON("/api/auth/device/start", {
+		device_label: `OMP · ${process.platform} · ${hostname()}`,
+	});
 	if (!start.response.ok || !start.doc?.device_code || !start.doc?.user_code) {
 		fail(`device login start failed (HTTP ${start.response.status})`);
 	}
@@ -196,7 +198,7 @@ async function loginWithDeviceFlow() {
 	const deadline = Date.now() + Math.max(1, Number(start.doc.expires_in) || 600) * 1000;
 	while (Date.now() < deadline) {
 		await sleep(interval);
-		const poll = await postJSON("/api/client/device/token", { device_code: start.doc.device_code });
+		const poll = await postJSON("/api/auth/device/token", { device_code: start.doc.device_code });
 		if (poll.response.ok && poll.doc?.api_key) return poll.doc.api_key;
 		const code = poll.doc?.error;
 		if (code === "authorization_pending") continue;
