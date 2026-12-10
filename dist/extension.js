@@ -92,11 +92,11 @@ async function request(base, path, init, key) {
   return await response.json();
 }
 async function startDevice(base) {
-  return request(base, "/api/omp/device/start", { method: "POST" });
+  return request(base, "/api/client/device/start", { method: "POST" });
 }
 async function pollDeviceToken(base, deviceCode) {
   try {
-    const token = await request(base, "/api/omp/device/token", { method: "POST", body: JSON.stringify({ device_code: deviceCode }) });
+    const token = await request(base, "/api/client/device/token", { method: "POST", body: JSON.stringify({ device_code: deviceCode }) });
     return { token };
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
@@ -129,7 +129,7 @@ async function loginWithDeviceFlow(base, callbacks) {
   throw new Error("expired_token");
 }
 async function fetchUsage(base, key) {
-  return request(base, "/api/omp/usage", { method: "GET" }, key);
+  return request(base, "/api/client/usage", { method: "GET" }, key);
 }
 function toUsageReport(usage) {
   const amount = (window) => ({

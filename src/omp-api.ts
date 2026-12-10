@@ -119,7 +119,7 @@ async function request<T>(base: string, path: string, init: RequestInit, key?: s
 }
 
 export async function startDevice(base: string): Promise<DeviceStart> {
-	return request<DeviceStart>(base, "/api/omp/device/start", { method: "POST" });
+	return request<DeviceStart>(base, "/api/client/device/start", { method: "POST" });
 }
 
 export async function pollDeviceToken(
@@ -129,7 +129,7 @@ export async function pollDeviceToken(
 	try {
 		const token = await request<DeviceToken>(
 			base,
-			"/api/omp/device/token",
+			"/api/client/device/token",
 			{ method: "POST", body: JSON.stringify({ device_code: deviceCode }) },
 		);
 		return { token };
@@ -173,16 +173,16 @@ export async function loginWithDeviceFlow(
 }
 
 export async function fetchUsage(base: string, key: string): Promise<UsageResponse> {
-	return request<UsageResponse>(base, "/api/omp/usage", { method: "GET" }, key);
+	return request<UsageResponse>(base, "/api/client/usage", { method: "GET" }, key);
 }
 
 export async function listDevices(base: string, key: string): Promise<DeviceInfo[]> {
-	const body = await request<{ data: DeviceInfo[] }>(base, "/api/omp/devices", { method: "GET" }, key);
+	const body = await request<{ data: DeviceInfo[] }>(base, "/api/client/devices", { method: "GET" }, key);
 	return body.data;
 }
 
 export async function revokeDevice(base: string, key: string, tokenId: number): Promise<void> {
-	await request<{ revoked: boolean }>(base, `/api/omp/devices/${tokenId}`, { method: "DELETE" }, key);
+	await request<{ revoked: boolean }>(base, `/api/client/devices/${tokenId}`, { method: "DELETE" }, key);
 }
 
 /** Map the Go usage response to OMP's UsageReport. Percent is relative to each quota. */
