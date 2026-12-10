@@ -7,7 +7,7 @@
  *
  * What it does, in order:
  *   1. `omp plugin install github:stgmt/omp-tokenplan-plugin` (idempotent —
- *      skips this step when the plugin is already installed).
+ *      re-running refreshes an already-installed plugin to the latest release).
  *   2. Validates the token against GET <gateway>/models BEFORE persisting
  *      anything: a bad key is rejected, never stored. The gateway is
  *      TOKENPLAN_BASE_URL, production https://tokenplan.aipomogator.ru/v1
@@ -21,7 +21,7 @@
  * proxied networks.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -122,28 +122,6 @@ function omp(args, whatFailed) {
 	const res = run(OMP_BIN, args);
 	if (!res) fail("`omp` is not on PATH — install Oh My Pi first");
 	if (res.status !== 0) fail(`${whatFailed} (omp exited ${res.status})`);
-}
-
-function pluginInstalled() {
-	// Same candidates the extension resolves (profile/PI_CONFIG_DIR/XDG) —
-	// keep in sync with src/settings.ts globalLockCandidates.
-	const profile = (process.env.OMP_PROFILE ?? process.env.PI_PROFILE ?? "").trim();
-	const configDir = (process.env.PI_CONFIG_DIR ?? ".omp").trim() || ".omp";
-	const profileParts = profile ? ["profiles", profile] : [];
-	const candidates = [join(homedir(), configDir, ...profileParts, "plugins", "omp-plugins.lock.json")];
-	if ((process.platform === "linux" || process.platform === "darwin") && process.env.XDG_DATA_HOME) {
-		candidates.unshift(join(process.env.XDG_DATA_HOME, "omp", ...profileParts, "plugins", "omp-plugins.lock.json"));
-	}
-	for (const lock of candidates) {
-		try {
-			if (!existsSync(lock)) continue;
-			const doc = JSON.parse(readFileSync(lock, "utf-8"));
-			if (doc?.plugins?.[PLUGIN_NAME]) return true;
-		} catch {
-			// unreadable/corrupt lock — try the next candidate
-		}
-	}
-	return false;
 }
 
 function sleep(ms) {
@@ -271,13 +249,11 @@ if (argv.includes("--help") || argv.includes("-h")) {
 let token = parseToken(argv);
 
 // 1. Install OMP when absent, then install/refresh the plugin.
+//    Always install: `omp plugin install` refreshes an already-installed
+//    plugin to the latest release; skipping would strand users on old versions.
 ensureOmp();
-if (pluginInstalled()) {
-	console.log(`tokenplan-install: ${PLUGIN_NAME} already installed, skipping install step`);
-} else {
-	console.log(`tokenplan-install: installing ${PLUGIN_SPEC} …`);
-	omp(["plugin", "install", PLUGIN_SPEC], "plugin install failed");
-}
+console.log(`tokenplan-install: installing ${PLUGIN_SPEC} …`);
+omp(["plugin", "install", PLUGIN_SPEC], "plugin install failed");
 
 // 2. No --token: the same device flow used by /login tokenplan.
 if (!token) {
