@@ -16,17 +16,20 @@ function toProviderModel(dto) {
   const id = String(dto.id ?? "").trim();
   if (!id)
     throw new Error("tokenplan model entry without id");
-  const input = Array.isArray(dto.input_modalities) && dto.input_modalities.length > 0 ? dto.input_modalities.map(String) : ["text"];
-  const reasoning = dto.supports_reasoning ?? true;
+  const input = Array.isArray(dto.modalities?.input) && dto.modalities.input.length > 0 ? dto.modalities.input.map(String) : ["text"];
+  const reasoning = dto.capabilities?.reasoning?.supported ?? true;
+  const serverEfforts = Array.isArray(dto.capabilities?.reasoning?.effort) ? dto.capabilities.reasoning.effort.map(String).filter(Boolean) : [];
+  const efforts = serverEfforts.length > 0 ? serverEfforts : [...THINKING_EFFORTS];
+  const defaultLevel = efforts.includes(DEFAULT_THINKING_LEVEL) ? DEFAULT_THINKING_LEVEL : efforts[efforts.length - 1] ?? DEFAULT_THINKING_LEVEL;
   return {
     id,
-    name: dto.display_name?.trim() || id,
+    name: dto.name?.trim() || id,
     reasoning,
-    ...reasoning ? { thinking: { efforts: [...THINKING_EFFORTS], defaultLevel: DEFAULT_THINKING_LEVEL } } : {},
+    ...reasoning ? { thinking: { efforts, defaultLevel } } : {},
     input,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: dto.context_length ?? FALLBACK_CONTEXT_WINDOW,
-    maxTokens: dto.max_completion_tokens ?? FALLBACK_MAX_TOKENS,
+    contextWindow: dto.limit?.context ?? FALLBACK_CONTEXT_WINDOW,
+    maxTokens: dto.limit?.output ?? FALLBACK_MAX_TOKENS,
     compat: { supportsReasoningEffort: true, supportsStore: false }
   };
 }

@@ -108,14 +108,30 @@ test("TOKENPLAN_BASE_URL replaces the address for the provider and the model lis
 
 test("reasoning defaults to max, the other levels stay in /model", () => {
 	expect(toProviderModel({ id: "deepseek-flash" }).thinking).toEqual({ efforts: EFFORTS, defaultLevel: "max" });
-	expect(toProviderModel({ id: "deepseek-flash", supports_reasoning: true }).thinking).toEqual({
+	expect(toProviderModel({ id: "deepseek-flash", capabilities: { reasoning: { supported: true } } }).thinking).toEqual({
 		efforts: EFFORTS,
 		defaultLevel: "max",
 	});
 });
 
 test("a model without reasoning gets no reasoning level", () => {
-	const model = toProviderModel({ id: "plain", supports_reasoning: false });
+	const model = toProviderModel({ id: "plain", capabilities: { reasoning: { supported: false, effort: [] } } });
 	expect(model.reasoning).toBe(false);
 	expect(model.thinking).toBeUndefined();
+});
+
+test("catalog-shaped DTO maps name, limit, modalities and server efforts", () => {
+	const model = toProviderModel({
+		id: "deepseek-flash",
+		name: "DeepSeek V4.1 Flash",
+		description: "October 17 update",
+		limit: { context: 1000000, output: 384000 },
+		capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"] } },
+		modalities: { input: ["text", "image"], output: ["text"] },
+	});
+	expect(model.name).toBe("DeepSeek V4.1 Flash");
+	expect(model.contextWindow).toBe(1000000);
+	expect(model.maxTokens).toBe(384000);
+	expect(model.input).toEqual(["text", "image"]);
+	expect(model.thinking).toEqual({ efforts: ["low", "high", "max"], defaultLevel: "max" });
 });
