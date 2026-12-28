@@ -1,6 +1,10 @@
 // @bun
 // src/extension.ts
 import { isDeepStrictEqual } from "util";
+// package.json
+var engines = {
+  omp: ">=19.8.15"
+};
 
 // src/model.ts
 var BASE_URL = "https://tokenplan.aipomogator.ru/v1";
@@ -292,10 +296,44 @@ function resolveApiKey(cwd = process.cwd()) {
 }
 
 // src/extension.ts
-function hasThinkingOption(model) {
-  return process.argv.some((arg, index) => arg === "--thinking" || arg.startsWith("--thinking=") || (process.argv[index - 1] === "--model" || arg.startsWith("--model=")) && arg.includes(`${model.id}:`));
+function checkHost(api) {
+  const sdk = api.pi;
+  const registry = sdk?.ModelRegistry?.prototype;
+  const required = [
+    api.setLabel,
+    api.registerProvider,
+    api.on,
+    api.getThinkingLevel,
+    api.setThinkingLevel,
+    api.setModel,
+    registry?.awaitBackgroundRefresh,
+    registry?.refreshDiscoverableProviders,
+    registry?.find,
+    sdk?.SessionManager?.prototype?.getBranch
+  ];
+  if (!sdk?.VERSION || !Bun.semver.satisfies(sdk.VERSION, engines.omp) || required.some((fn) => typeof fn !== "function")) {
+    throw new Error(`Tokenplan requires OMP ${engines.omp} with provider-scoped model refresh. Please update OMP.`);
+  }
+}
+function launchThinking(model) {
+  let suffix;
+  for (let i = 2;i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg === "--")
+      break;
+    if (arg === "--thinking")
+      return process.argv[i + 1];
+    if (arg.startsWith("--thinking="))
+      return arg.slice("--thinking=".length);
+    const selector = arg === "--model" ? process.argv[i + 1] : arg.startsWith("--model=") ? arg.slice(8) : undefined;
+    if (selector?.startsWith(`${PROVIDER}/${model.id}:`) || selector?.startsWith(`${model.id}:`)) {
+      suffix = selector.split(":").at(-1);
+    }
+  }
+  return suffix;
 }
 async function tokenplanExtension(pi) {
+  checkHost(pi);
   pi.setLabel("Tokenplan Gateway");
   const apiKey = resolveApiKey();
   const baseUrl = resolveBaseUrl();
@@ -338,12 +376,21 @@ async function tokenplanExtension(pi) {
     if (!current || current.id !== selected.id || current.provider !== PROVIDER || isDeepStrictEqual(selected, current))
       return;
     const previous = pi.getThinkingLevel();
-    const fresh = !hasThinkingOption(selected) && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+    const explicit = ctx.agent.kind === "main" ? launchThinking(selected) : undefined;
     if (!await pi.setModel(current))
       return;
-    const initial = current.thinking?.defaultLevel;
-    if (initial && fresh && previous === selected.thinking?.defaultLevel && pi.getThinkingLevel() !== initial) {
-      pi.setThinkingLevel(initial);
+    const policy = current.thinking;
+    if (!policy)
+      return;
+    if (explicit !== undefined) {
+      const available = policy.efforts.includes(explicit) || explicit === "off" && !policy.requiresEffort;
+      if (available && pi.getThinkingLevel() !== explicit)
+        pi.setThinkingLevel(explicit);
+      return;
+    }
+    const fresh = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+    if (policy.defaultLevel && fresh && previous === selected.thinking?.defaultLevel && pi.getThinkingLevel() !== policy.defaultLevel) {
+      pi.setThinkingLevel(policy.defaultLevel);
     }
   });
 }

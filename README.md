@@ -15,7 +15,8 @@ flow and usage endpoint; it defaults to the gateway origin.
 
 - Network access to the official OMP installer (`https://omp.sh`); the installer
   installs or finds Oh My Pi and does not need administrator rights
-- Oh My Pi (catalog and generation tested with OMP 19.8.15)
+- Oh My Pi 19.8.15 or later. A manual installation also checks the host
+  version and the provider refresh API before registering the extension.
 - A Tokenplan subscription
 
 ## Install (one command)

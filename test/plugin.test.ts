@@ -58,14 +58,55 @@ interface Registered {
 	};
 }
 
-async function register(): Promise<Registered> {
-	const registered: Registered[] = [];
-	await tokenplanExtension({
+type Host = Parameters<typeof tokenplanExtension>[0];
+
+function hostAPI(): Host {
+	return {
+		pi: {
+			VERSION: "19.8.15",
+			ModelRegistry: {
+				prototype: {
+					async awaitBackgroundRefresh() {},
+					async refreshDiscoverableProviders() {},
+					find() { return undefined; },
+				},
+			},
+			SessionManager: { prototype: { getBranch: () => [] } },
+		},
 		setLabel() {},
 		on() {},
 		getThinkingLevel() { return undefined; },
 		setThinkingLevel() {},
 		async setModel() { return true; },
+		registerProvider() {},
+	};
+}
+
+test("manual installs fail before registration on an older host or an incomplete SDK", async () => {
+	for (const change of [
+		(host: Host) => { host.pi.VERSION = "17.3.0"; },
+		(host: Host) => { host.pi.VERSION = "19.8.14"; },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "refreshDiscoverableProviders"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "awaitBackgroundRefresh"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "find"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.SessionManager.prototype, "getBranch"); },
+		(host: Host) => { Reflect.deleteProperty(host, "setThinkingLevel"); },
+		(host: Host) => { Reflect.deleteProperty(host, "pi"); },
+	]) {
+		const host = hostAPI();
+		const events: string[] = [];
+		host.on = () => { events.push("handler"); };
+		host.registerProvider = () => { events.push("provider"); };
+		change(host);
+		await expect(tokenplanExtension(host)).rejects.toThrow("Tokenplan requires OMP >=19.8.15");
+		expect(events).toHaveLength(0);
+	}
+});
+
+async function register(): Promise<Registered> {
+	const registered: Registered[] = [];
+	await tokenplanExtension({
+		...hostAPI(),
 		registerProvider(name, config) {
 			registered.push({ name, config });
 		},
@@ -87,7 +128,6 @@ test("a blank TOKENPLAN_BASE_URL means production too", async () => {
 });
 
 test("refresh waits for startup and targets only Tokenplan without replacing another provider or a resumed preference", async () => {
-	type Host = Parameters<typeof tokenplanExtension>[0];
 	let start!: Parameters<Host["on"]>[1];
 	const events: string[] = [];
 	const previous = {
@@ -105,8 +145,7 @@ test("refresh waits for startup and targets only Tokenplan without replacing ano
 		}),
 	};
 	await tokenplanExtension({
-		setLabel() {},
-		registerProvider() {},
+		...hostAPI(),
 		on(type, callback) {
 			expect(type).toBe("session_start");
 			start = callback;
@@ -138,7 +177,7 @@ test("refresh waits for startup and targets only Tokenplan without replacing ano
 		[previous, false, ["bind", "low"]],
 	] as const) {
 		events.length = 0;
-		await start({}, { model, modelRegistry: registry, sessionManager: { getBranch: () => resumed ? [{ type: "message" }] : [] } });
+		await start({}, { model, agent: { kind: "main" }, modelRegistry: registry, sessionManager: { getBranch: () => resumed ? [{ type: "message" }] : [] } });
 		expect(events).toEqual(["ready", "refresh", ...changes]);
 	}
 });

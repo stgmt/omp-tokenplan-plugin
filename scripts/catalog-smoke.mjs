@@ -258,6 +258,7 @@ async function check(model, choice, expected, installed = false) {
 			for (const [effort, initial, explicit] of [
 				[["high", "max"], "high"],
 				[["high", "max"], "max"],
+				[["low", "high", "max"], "high", "low"],
 				[["low", "high", "max"], "low"],
 				[["low", "high", "max"], "high", "low"],
 			]) {

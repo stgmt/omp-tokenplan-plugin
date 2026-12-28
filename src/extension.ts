@@ -6,6 +6,7 @@
  */
 
 import { isDeepStrictEqual } from "node:util";
+import { engines } from "../package.json";
 import { fetchModels, PROVIDER, resolveBaseUrl, type ProviderModelShape } from "./model.ts";
 import {
 	fetchUsage,
@@ -41,6 +42,7 @@ type HostModel = ProviderModelShape & { provider: string };
 
 interface SessionContext {
 	model?: HostModel;
+	agent: { kind: "main" | "sub" };
 	modelRegistry: {
 		awaitBackgroundRefresh(): Promise<void>;
 		refreshDiscoverableProviders(providers: string[], strategy: "online"): Promise<void>;
@@ -50,6 +52,11 @@ interface SessionContext {
 }
 
 interface PiLike {
+	pi: {
+		VERSION: string;
+		ModelRegistry: { prototype: SessionContext["modelRegistry"] };
+		SessionManager: { prototype: SessionContext["sessionManager"] };
+	};
 	setLabel(entryIdOrLabel: string, label?: string): void;
 	registerProvider(name: string, config: ProviderRegistration): void;
 	on(event: "session_start", handler: (event: unknown, ctx: SessionContext) => Promise<void>): void;
@@ -58,17 +65,42 @@ interface PiLike {
 	setThinkingLevel(level: string): void;
 }
 
-// A CLI selection can legitimately equal the *old* default. OMP's session
-// event contains only the resolved value, so do not replace an explicit flag.
-function hasThinkingOption(model: HostModel): boolean {
-	return process.argv.some((arg, index) =>
-		arg === "--thinking" || arg.startsWith("--thinking=") ||
-		((process.argv[index - 1] === "--model" || arg.startsWith("--model=")) &&
-			arg.includes(`${model.id}:`)),
-	);
+// OMP is a Bun application. Check the same version range as the installer
+// and the SDK injected by the running binary, including on manual installs.
+declare const Bun: { semver: { satisfies(version: string, range: string): boolean } };
+
+function checkHost(api: PiLike): void {
+	const sdk = api.pi;
+	const registry = sdk?.ModelRegistry?.prototype;
+	const required = [
+		api.setLabel, api.registerProvider, api.on, api.getThinkingLevel, api.setThinkingLevel, api.setModel,
+		registry?.awaitBackgroundRefresh, registry?.refreshDiscoverableProviders, registry?.find,
+		sdk?.SessionManager?.prototype?.getBranch,
+	];
+	if (!sdk?.VERSION || !Bun.semver.satisfies(sdk.VERSION, engines.omp) || required.some((fn) => typeof fn !== "function")) {
+		throw new Error(`Tokenplan requires OMP ${engines.omp} with provider-scoped model refresh. Please update OMP.`);
+	}
+}
+
+// OMP resolves launch options against the cached model before session_start.
+// Retain the requested value, which may have just become available.
+function launchThinking(model: HostModel): string | undefined {
+	let suffix: string | undefined;
+	for (let i = 2; i < process.argv.length; i++) {
+		const arg = process.argv[i]!;
+		if (arg === "--") break;
+		if (arg === "--thinking") return process.argv[i + 1];
+		if (arg.startsWith("--thinking=")) return arg.slice("--thinking=".length);
+		const selector = arg === "--model" ? process.argv[i + 1] : arg.startsWith("--model=") ? arg.slice(8) : undefined;
+		if (selector?.startsWith(`${PROVIDER}/${model.id}:`) || selector?.startsWith(`${model.id}:`)) {
+			suffix = selector.split(":").at(-1);
+		}
+	}
+	return suffix;
 }
 
 export default async function tokenplanExtension(pi: PiLike): Promise<void> {
+	checkHost(pi);
 	pi.setLabel("Tokenplan Gateway");
 
 	const apiKey = resolveApiKey();
@@ -112,11 +144,18 @@ export default async function tokenplanExtension(pi: PiLike): Promise<void> {
 		const current = ctx.modelRegistry.find(PROVIDER, selected.id);
 		if (!current || current.id !== selected.id || current.provider !== PROVIDER || isDeepStrictEqual(selected, current)) return;
 		const previous = pi.getThinkingLevel();
-		const fresh = !hasThinkingOption(selected) && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+		const explicit = ctx.agent.kind === "main" ? launchThinking(selected) : undefined;
 		if (!(await pi.setModel(current))) return;
-		const initial = current.thinking?.defaultLevel;
-		if (initial && fresh && previous === selected.thinking?.defaultLevel && pi.getThinkingLevel() !== initial) {
-			pi.setThinkingLevel(initial);
+		const policy = current.thinking;
+		if (!policy) return;
+		if (explicit !== undefined) {
+			const available = policy.efforts.includes(explicit) || (explicit === "off" && !policy.requiresEffort);
+			if (available && pi.getThinkingLevel() !== explicit) pi.setThinkingLevel(explicit);
+			return;
+		}
+		const fresh = !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+		if (policy.defaultLevel && fresh && previous === selected.thinking?.defaultLevel && pi.getThinkingLevel() !== policy.defaultLevel) {
+			pi.setThinkingLevel(policy.defaultLevel);
 		}
 	});
 }

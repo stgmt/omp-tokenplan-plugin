@@ -16,7 +16,7 @@
     "url": "https://github.com/stgmt/omp-tokenplan-plugin.git"
   },
   "engines": {
-    "omp": ">=17.3.0"
+    "omp": ">=19.8.15"
   },
   "bin": {
     "tokenplan-install": "./bin/tokenplan-install.js"
