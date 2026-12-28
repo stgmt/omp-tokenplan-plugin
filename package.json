@@ -1,6 +1,6 @@
 {
   "name": "omp-tokenplan-plugin",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Tokenplan gateway provider plugin for Oh My Pi: apiKey auth, dynamic model list, model picked in /model",
   "type": "module",
   "license": "MIT",
@@ -16,7 +16,7 @@
     "url": "https://github.com/stgmt/omp-tokenplan-plugin.git"
   },
   "engines": {
-    "omp": ">=17.3.0"
+    "omp": ">=19.8.15"
   },
   "bin": {
     "tokenplan-install": "./bin/tokenplan-install.js"

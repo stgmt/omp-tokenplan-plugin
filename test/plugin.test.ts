@@ -58,10 +58,55 @@ interface Registered {
 	};
 }
 
+type Host = Parameters<typeof tokenplanExtension>[0];
+
+function hostAPI(): Host {
+	return {
+		pi: {
+			VERSION: "19.8.15",
+			ModelRegistry: {
+				prototype: {
+					async awaitBackgroundRefresh() {},
+					async refreshDiscoverableProviders() {},
+					find() { return undefined; },
+				},
+			},
+			SessionManager: { prototype: { getBranch: () => [] } },
+		},
+		setLabel() {},
+		on() {},
+		getThinkingLevel() { return undefined; },
+		setThinkingLevel() {},
+		async setModel() { return true; },
+		registerProvider() {},
+	};
+}
+
+test("manual installs fail before registration on an older host or an incomplete SDK", async () => {
+	for (const change of [
+		(host: Host) => { host.pi.VERSION = "17.3.0"; },
+		(host: Host) => { host.pi.VERSION = "19.8.14"; },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "refreshDiscoverableProviders"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "awaitBackgroundRefresh"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.ModelRegistry.prototype, "find"); },
+		(host: Host) => { Reflect.deleteProperty(host.pi.SessionManager.prototype, "getBranch"); },
+		(host: Host) => { Reflect.deleteProperty(host, "setThinkingLevel"); },
+		(host: Host) => { Reflect.deleteProperty(host, "pi"); },
+	]) {
+		const host = hostAPI();
+		const events: string[] = [];
+		host.on = () => { events.push("handler"); };
+		host.registerProvider = () => { events.push("provider"); };
+		change(host);
+		await expect(tokenplanExtension(host)).rejects.toThrow("Tokenplan requires OMP >=19.8.15");
+		expect(events).toHaveLength(0);
+	}
+});
+
 async function register(): Promise<Registered> {
 	const registered: Registered[] = [];
 	await tokenplanExtension({
-		setLabel() {},
+		...hostAPI(),
 		registerProvider(name, config) {
 			registered.push({ name, config });
 		},
@@ -80,6 +125,61 @@ test("without TOKENPLAN_BASE_URL the provider points at production", async () =>
 test("a blank TOKENPLAN_BASE_URL means production too", async () => {
 	process.env.TOKENPLAN_BASE_URL = "  ";
 	expect((await register()).config.baseUrl).toBe(PROD);
+});
+
+test("refresh waits for startup and targets only Tokenplan without replacing another provider or a resumed preference", async () => {
+	let start!: Parameters<Host["on"]>[1];
+	const events: string[] = [];
+	const previous = {
+		provider: "tokenplan",
+		...toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: ["high", "max"], default_effort: "high" } },
+		}),
+	};
+	const next = {
+		provider: "tokenplan",
+		...toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"], default_effort: "low" } },
+		}),
+	};
+	await tokenplanExtension({
+		...hostAPI(),
+		on(type, callback) {
+			expect(type).toBe("session_start");
+			start = callback;
+		},
+		async setModel(model) {
+			expect(model).toBe(next);
+			events.push("bind");
+			return true;
+		},
+		getThinkingLevel() { return "high"; },
+		setThinkingLevel(level) { events.push(level); },
+	});
+	const registry = {
+		async awaitBackgroundRefresh() { events.push("ready"); },
+		async refreshDiscoverableProviders(providers: string[], strategy: string) {
+			expect(providers).toEqual(["tokenplan"]);
+			expect(strategy).toBe("online");
+			events.push("refresh");
+		},
+		find(provider: string, id: string) {
+			expect([provider, id]).toEqual(["tokenplan", previous.id]);
+			return next;
+		},
+	};
+	for (const [model, resumed, changes] of [
+		[{ ...previous, provider: "native" }, false, []],
+		[{ ...next }, false, []],
+		[previous, true, ["bind"]],
+		[previous, false, ["bind", "low"]],
+	] as const) {
+		events.length = 0;
+		await start({}, { model, agent: { kind: "main" }, modelRegistry: registry, sessionManager: { getBranch: () => resumed ? [{ type: "message" }] : [] } });
+		expect(events).toEqual(["ready", "refresh", ...changes]);
+	}
 });
 
 test("TOKENPLAN_BASE_URL replaces the address for the provider and the model list", async () => {
