@@ -33,7 +33,16 @@ function mockApi(): string {
 			}
 			if (url.pathname === "/v1/models") {
 				authHeaders.push(req.headers.get("authorization") ?? "");
-				return Response.json({ data: [{ id: "deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash" }] });
+				return Response.json({
+					data: [
+						{
+							id: "deepseek-v4.1-flash",
+							name: "DeepSeek V4.1 Flash",
+							limit: { context: 20000, output: 1000 },
+							modalities: { input: ["text"] },
+						},
+					],
+				});
 			}
 			return new Response("not found", { status: 404 });
 		},

@@ -15,7 +15,7 @@ flow and usage endpoint; it defaults to the gateway origin.
 
 - Network access to the official OMP installer (`https://omp.sh`); the installer
   installs or finds Oh My Pi and does not need administrator rights
-- Oh My Pi (tested with OMP 19.4.8; no hard version pin)
+- Oh My Pi (catalog and generation tested with OMP 19.8.15)
 - A Tokenplan subscription
 
 ## Install (one command)
@@ -60,12 +60,30 @@ rows: **Неделя** and **Месяц**. The weekly quota is 50% of the monthl
 percentages are account-wide and deduplicated by account, not per device.
 No status bar and no `/tokenplan` command are registered.
 
-## Fail-closed behavior
+## Model selection and thinking
 
-No key or an invalid/revoked key means the provider advertises no models and
-makes **zero** model requests. A `/v1/models` failure produces an error rather
-than stale or partial model metadata; `/v1/models` and `/api/client/usage`
-require `Authorization: Bearer`.
+Each model uses its own context window, output limit and input types from
+`GET /v1/models`. OMP shows the model's declared reasoning levels and starts
+with the gateway's `default_effort` unless the user has chosen another level.
+The host labels `none` as `off`. A model with no reasoning support sends no
+effort field. A model offering only `none` sends that exact value.
+
+The extension declares the gateway's Chat Completions format explicitly.
+This keeps OMP from probing the selected model with additional generation
+requests before the user's first question.
+
+Tokenplan model requests send the host's own conversation UUID in
+`X-Tokenplan-Session-ID`. OMP supplies its native User-Agent. Continuing a
+saved chat keeps its UUID. A new chat receives a different UUID. These
+settings are scoped to the Tokenplan provider.
+
+## Catalog validation
+
+The extension advertises no models without a key. Both `/v1/models` and
+`/api/client/usage` require Bearer authorization. A rejected request,
+duplicate model ID, inconsistent reasoning policy or empty usable catalog
+fails discovery. A bare ID without limits or an incompatible modality such
+as audio only excludes that row. Other compatible models remain available.
 
 ## Layout
 
@@ -83,7 +101,16 @@ require `Authorization: Bearer`.
 ```bash
 bun run build    # bun build src/extension.ts → dist/extension.js
 bun test         # unit tests; fetch reaches only 127.0.0.1
+bun run test:catalog  # Node and an installed omp, after building the extension
 ```
+
+The catalog test starts an isolated OMP profile for each default and explicit
+selection. One profile installs the local package with `omp plugin install`,
+continues a saved chat in a fresh process, and starts a second chat. A loopback
+server checks the native User-Agent and conversation UUID, model ID, exact
+`reasoning_effort` or its absence, history, and one generation request per
+question. Metadata GETs are counted separately. The synthetic catalog does
+not measure live provider capabilities or charges.
 
 `dist/extension.js` is committed because OMP installs the plugin straight from
 the git repository and the bundle must load without a build step.

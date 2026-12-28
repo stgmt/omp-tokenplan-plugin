@@ -1,6 +1,6 @@
 {
   "name": "omp-tokenplan-plugin",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Tokenplan gateway provider plugin for Oh My Pi: apiKey auth, dynamic model list, model picked in /model",
   "type": "module",
   "license": "MIT",
@@ -47,7 +47,8 @@
   },
   "scripts": {
     "build": "bun build src/extension.ts --outfile dist/extension.js --target bun --format esm",
-    "test": "bun test"
+    "test": "bun test",
+    "test:catalog": "node scripts/catalog-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.3"

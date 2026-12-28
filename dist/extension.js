@@ -4,33 +4,65 @@ var BASE_URL = "https://tokenplan.aipomogator.ru/v1";
 var BASE_URL_ENV_VAR = "TOKENPLAN_BASE_URL";
 var PROVIDER = "tokenplan";
 var ENV_VAR = "TOKENPLAN_API_KEY";
-var FALLBACK_CONTEXT_WINDOW = 1048576;
-var FALLBACK_MAX_TOKENS = 384000;
-var THINKING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
-var DEFAULT_THINKING_LEVEL = "max";
+var HOST_EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 function resolveBaseUrl() {
   return process.env[BASE_URL_ENV_VAR]?.trim().replace(/\/+$/, "") || BASE_URL;
 }
 var FAIL_CLOSED_ERROR = "tokenplan model fetch failed; refusing to advertise unverified models";
-function toProviderModel(dto) {
-  const id = String(dto.id ?? "").trim();
-  if (!id)
+
+class UnsupportedModel extends Error {
+}
+function catalogId(dto) {
+  if (typeof dto?.id !== "string" || !dto.id.trim())
     throw new Error("tokenplan model entry without id");
-  const input = Array.isArray(dto.modalities?.input) && dto.modalities.input.length > 0 ? dto.modalities.input.map(String) : ["text"];
-  const reasoning = dto.capabilities?.reasoning?.supported ?? true;
-  const serverEfforts = Array.isArray(dto.capabilities?.reasoning?.effort) ? dto.capabilities.reasoning.effort.map(String).filter(Boolean) : [];
-  const efforts = serverEfforts.length > 0 ? serverEfforts : [...THINKING_EFFORTS];
-  const defaultLevel = efforts.includes(DEFAULT_THINKING_LEVEL) ? DEFAULT_THINKING_LEVEL : efforts[efforts.length - 1] ?? DEFAULT_THINKING_LEVEL;
+  return dto.id.trim();
+}
+function toProviderModel(dto) {
+  const id = catalogId(dto);
+  const policy = dto.capabilities?.reasoning;
+  const levels = policy?.effort === undefined ? [] : policy.effort;
+  const initial = policy?.default_effort;
+  if (!Array.isArray(levels) || new Set(levels).size !== levels.length || levels.some((level) => level !== "none" && !HOST_EFFORTS.has(level)) || policy !== undefined && policy?.supported !== levels.length > 0 || (levels.length ? !initial || !levels.includes(initial) : initial != null)) {
+    throw new Error("invalid tokenplan reasoning policy");
+  }
+  if (dto.limit == null)
+    throw new UnsupportedModel("tokenplan model has no declared limits");
+  const { context, output } = dto.limit;
+  if (!context || !output || !Number.isSafeInteger(context) || !Number.isSafeInteger(output) || output < 1 || context < output) {
+    throw new Error("tokenplan model is missing valid limits");
+  }
+  const input = Array.isArray(dto.modalities?.input) ? dto.modalities.input.filter((value) => value === "text" || value === "image") : [];
+  const outputs = dto.modalities?.output;
+  if (!input.length || outputs !== undefined && (!Array.isArray(outputs) || !outputs.includes("text"))) {
+    throw new UnsupportedModel("tokenplan model does not support OMP input or output");
+  }
+  const efforts = levels.filter((level) => level !== "none");
+  const reasoning = efforts.length > 0;
+  const canDisable = levels.includes("none");
   return {
     id,
     name: dto.name?.trim() || id,
     reasoning,
-    ...reasoning ? { thinking: { efforts, defaultLevel } } : {},
+    ...reasoning ? {
+      thinking: {
+        mode: "effort",
+        efforts,
+        requiresEffort: !canDisable,
+        defaultLevel: initial === "none" ? "off" : initial ?? undefined
+      }
+    } : {},
     input,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: dto.limit?.context ?? FALLBACK_CONTEXT_WINDOW,
-    maxTokens: dto.limit?.output ?? FALLBACK_MAX_TOKENS,
-    compat: { supportsReasoningEffort: true, supportsStore: false }
+    contextWindow: context,
+    maxTokens: output,
+    compat: {
+      thinkingFormat: "openai",
+      sessionHeader: "X-Tokenplan-Session-ID",
+      supportsReasoningEffort: reasoning,
+      supportsStore: false,
+      ...canDisable ? { reasoningDisableMode: "none-effort" } : {},
+      ...canDisable && !reasoning ? { extraBody: { reasoning_effort: "none" } } : {}
+    }
   };
 }
 async function fetchModels(apiKey, baseUrl = resolveBaseUrl()) {
@@ -39,7 +71,8 @@ async function fetchModels(apiKey, baseUrl = resolveBaseUrl()) {
   try {
     res = await fetch(url, {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(15000),
+      redirect: "error"
     });
   } catch {
     throw new Error(FAIL_CLOSED_ERROR);
@@ -52,10 +85,26 @@ async function fetchModels(apiKey, baseUrl = resolveBaseUrl()) {
   } catch {
     throw new Error(FAIL_CLOSED_ERROR);
   }
-  const data = body.data;
-  if (!Array.isArray(data) || data.length === 0)
+  const data = body?.data;
+  if (!Array.isArray(data))
     throw new Error(FAIL_CLOSED_ERROR);
-  return data.map((dto) => toProviderModel(dto));
+  const ids = new Set;
+  const models = [];
+  for (const dto of data) {
+    const id = catalogId(dto);
+    if (ids.has(id))
+      throw new Error(FAIL_CLOSED_ERROR);
+    ids.add(id);
+    try {
+      models.push(toProviderModel(dto));
+    } catch (error) {
+      if (!(error instanceof UnsupportedModel))
+        throw error;
+    }
+  }
+  if (!models.length)
+    throw new Error(FAIL_CLOSED_ERROR);
+  return models;
 }
 
 // src/omp-api.ts
