@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
 const extension = resolve(import.meta.dirname, "../dist/extension.js");
 const version = execFileSync("omp", ["--offline", "--version"], {
@@ -33,6 +34,56 @@ const catalog = models.map(([id, effort]) => ({
 	capabilities: { reasoning: { supported: effort.length > 0, effort, default_effort: effort[0] ?? null } },
 }));
 
+// Inspect the same model and level selector OMP exposes to its RPC clients.
+// Keep the installed profile while changing the catalog on the server.
+async function checkRestart(home, env, model, policy, prompt, responseMarker, explicit) {
+	const cmd = spawn("omp", [
+		"--offline", "--no-lsp", "--allow-home", "--tools=", "--model", "tokenplan/" + model,
+		...(explicit ? ["--thinking", explicit] : []),
+		"--mode", "rpc",
+	], {
+		cwd: home, env, windowsHide: true, timeout: 40000, stdio: ["pipe", "pipe", "ignore"],
+	});
+	const closed = once(cmd, "close");
+	const lines = createInterface({ input: cmd.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
+	let ended = false;
+	async function read() {
+		const { done, value } = await lines.next();
+		assert.ok(!done, "OMP RPC stopped without an answer");
+		const event = JSON.parse(value);
+		if (event.type === "agent_end") ended = true;
+		return event;
+	}
+	async function rpc(type, args = {}) {
+		cmd.stdin.write(JSON.stringify({ type, id: type, ...args }) + "\n");
+		for (;;) {
+			const event = await read();
+			if (event.type !== "response" || event.id !== type) continue;
+			assert.ok(event.success, type + " rejected");
+			return event.data;
+		}
+	}
+	try {
+		const available = await rpc("get_available_models");
+		const rows = available.models.filter((m) => m.provider === "tokenplan" && m.id === model);
+		assert.equal(rows.length, 1);
+		assert.equal(rows[0].thinking.defaultLevel, policy.default_effort, "stored profile retained an old default");
+		const state = await rpc("get_state");
+		assert.equal(state.model.provider, "tokenplan");
+		assert.equal(state.model.id, model);
+		assert.deepEqual((await rpc("get_available_thinking_levels")).levels.sort(), [...policy.effort].sort());
+		assert.equal(state.thinkingLevel, explicit ?? policy.default_effort, "new chat started with the wrong level");
+		await rpc("prompt", { message: prompt });
+		while (!ended) await read();
+		assert.equal((await rpc("get_last_assistant_text")).text.trim(), responseMarker);
+		return state.sessionId;
+	} finally {
+		cmd.stdin.end();
+		const [exit] = await closed;
+		assert.equal(exit, 0);
+	}
+}
+
 async function check(model, choice, expected, installed = false) {
 	const home = await mkdtemp(join(tmpdir(), "tp-omp-"));
 	const prompts = [
@@ -42,6 +93,7 @@ async function check(model, choice, expected, installed = false) {
 	const responseMarker = "CATALOG_ACCEPTED";
 	const calls = [];
 	const identities = [];
+	let currentCatalog = catalog;
 	let reads = 0;
 	const unexpected = [];
 	let discoveryReads = 0;
@@ -57,7 +109,7 @@ async function check(model, choice, expected, installed = false) {
 			res.setHeader("content-type", "application/json");
 			res.end(
 				JSON.stringify({
-					data: [{ id: "bare" }, { ...catalog[0], id: "audio-only", modalities: { input: ["audio"] } }, ...catalog],
+					data: [{ id: "bare" }, { ...catalog[0], id: "audio-only", modalities: { input: ["audio"] } }, ...currentCatalog],
 				}),
 			);
 			return;
@@ -124,6 +176,7 @@ async function check(model, choice, expected, installed = false) {
 			TOKENPLAN_API_KEY: "fixture-token",
 			NO_PROXY: "127.0.0.1",
 			OMP_SKIP_VERSION_CHECK: "1",
+			PI_AUTO_QA: "false",
 		};
 		async function run(args) {
 			const cmd = spawn("omp", args, {
@@ -153,6 +206,8 @@ async function check(model, choice, expected, installed = false) {
 			const stdout = await run([
 				"--offline",
 				"--no-lsp",
+				"--tools=",
+				"--allow-home",
 				...(installed ? [] : ["--no-session", "-e", extension]),
 				"--model",
 				"tokenplan/" + model,
@@ -199,8 +254,30 @@ async function check(model, choice, expected, installed = false) {
 				sessions.add(ids[0]);
 			}
 		}
-		if (installed)
+		if (installed) {
+			for (const [effort, initial, explicit] of [
+				[["high", "max"], "high"],
+				[["high", "max"], "max"],
+				[["low", "high", "max"], "low"],
+				[["low", "high", "max"], "high", "low"],
+			]) {
+				const policy = { supported: true, effort, default_effort: initial };
+				currentCatalog = catalog.map((row) => row.id !== model ? row : {
+					...row, capabilities: { reasoning: policy },
+				});
+				const gets = reads;
+				prompts.push("Reply after the catalog changed to " + effort.join(",") + " default " + initial);
+				const id = await checkRestart(home, env, model, policy, prompts.at(-1), responseMarker, explicit);
+				assert.ok(!sessions.has(id));
+				sessions.add(id);
+				assert.deepEqual(identities.at(-1), { agents: [`omp/${version}`], keys: ["x-tokenplan-session-id"], ids: [id] });
+				assert.ok(reads > gets, "no provider catalog request after restart");
+				assert.equal(calls.length, prompts.length);
+				assert.deepEqual(calls.at(-1), { model, userRequest: true, history: false, effort: explicit ?? initial, nested: undefined });
+				console.log("OK restart", effort.join(","), "default", initial, "sent", calls.at(-1).effort);
+			}
 			console.log("OK local install, session resume, distinct new chat and native User-Agent omp/" + version);
+		}
 		console.log(
 			"OK",
 			model,

@@ -1,4 +1,7 @@
 // @bun
+// src/extension.ts
+import { isDeepStrictEqual } from "util";
+
 // src/model.ts
 var BASE_URL = "https://tokenplan.aipomogator.ru/v1";
 var BASE_URL_ENV_VAR = "TOKENPLAN_BASE_URL";
@@ -289,6 +292,9 @@ function resolveApiKey(cwd = process.cwd()) {
 }
 
 // src/extension.ts
+function hasThinkingOption(model) {
+  return process.argv.some((arg, index) => arg === "--thinking" || arg.startsWith("--thinking=") || (process.argv[index - 1] === "--model" || arg.startsWith("--model=")) && arg.includes(`${model.id}:`));
+}
 async function tokenplanExtension(pi) {
   pi.setLabel("Tokenplan Gateway");
   const apiKey = resolveApiKey();
@@ -320,6 +326,24 @@ async function tokenplanExtension(pi) {
           return null;
         return toUsageReport(await fetchUsage(apiBaseUrl, key));
       }
+    }
+  });
+  pi.on("session_start", async (_event, ctx) => {
+    await ctx.modelRegistry.awaitBackgroundRefresh();
+    await ctx.modelRegistry.refreshDiscoverableProviders([PROVIDER], "online");
+    const selected = ctx.model;
+    if (!selected || selected.provider !== PROVIDER)
+      return;
+    const current = ctx.modelRegistry.find(PROVIDER, selected.id);
+    if (!current || current.id !== selected.id || current.provider !== PROVIDER || isDeepStrictEqual(selected, current))
+      return;
+    const previous = pi.getThinkingLevel();
+    const fresh = !hasThinkingOption(selected) && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message");
+    if (!await pi.setModel(current))
+      return;
+    const initial = current.thinking?.defaultLevel;
+    if (initial && fresh && previous === selected.thinking?.defaultLevel && pi.getThinkingLevel() !== initial) {
+      pi.setThinkingLevel(initial);
     }
   });
 }

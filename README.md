@@ -68,6 +68,13 @@ with the gateway's `default_effort` unless the user has chosen another level.
 The host labels `none` as `off`. A model with no reasoning support sends no
 effort field. A model offering only `none` sends that exact value.
 
+OMP can reuse a dynamic provider catalog for two hours. At session startup
+the extension waits for OMP's background refresh, then requests an online
+refresh scoped to `tokenplan`. A new chat picks up the server's new default.
+An explicit `--thinking` selection or a saved chat keeps the chosen level
+when the refreshed model supports it. Restart OMP after editing the server
+catalog. The extension does not poll for changes during an active chat.
+
 The extension declares the gateway's Chat Completions format explicitly.
 This keeps OMP from probing the selected model with additional generation
 requests before the user's first question.
@@ -107,7 +114,10 @@ bun run test:catalog  # Node and an installed omp, after building the extension
 The catalog test starts an isolated OMP profile for each default and explicit
 selection. One profile installs the local package with `omp plugin install`,
 continues a saved chat in a fresh process, and starts a second chat. A loopback
-server checks the native User-Agent and conversation UUID, model ID, exact
+fixture changes the catalog and then only the default without replacing the profile. The test
+reads the active model, its default and the available levels through OMP RPC,
+then verifies each new chat's outgoing request, including an explicit override.
+The same server checks the native User-Agent and conversation UUID, model ID, exact
 `reasoning_effort` or its absence, history, and one generation request per
 question. Metadata GETs are counted separately. The synthetic catalog does
 not measure live provider capabilities or charges.

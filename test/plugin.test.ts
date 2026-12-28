@@ -62,6 +62,10 @@ async function register(): Promise<Registered> {
 	const registered: Registered[] = [];
 	await tokenplanExtension({
 		setLabel() {},
+		on() {},
+		getThinkingLevel() { return undefined; },
+		setThinkingLevel() {},
+		async setModel() { return true; },
 		registerProvider(name, config) {
 			registered.push({ name, config });
 		},
@@ -80,6 +84,63 @@ test("without TOKENPLAN_BASE_URL the provider points at production", async () =>
 test("a blank TOKENPLAN_BASE_URL means production too", async () => {
 	process.env.TOKENPLAN_BASE_URL = "  ";
 	expect((await register()).config.baseUrl).toBe(PROD);
+});
+
+test("refresh waits for startup and targets only Tokenplan without replacing another provider or a resumed preference", async () => {
+	type Host = Parameters<typeof tokenplanExtension>[0];
+	let start!: Parameters<Host["on"]>[1];
+	const events: string[] = [];
+	const previous = {
+		provider: "tokenplan",
+		...toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: ["high", "max"], default_effort: "high" } },
+		}),
+	};
+	const next = {
+		provider: "tokenplan",
+		...toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"], default_effort: "low" } },
+		}),
+	};
+	await tokenplanExtension({
+		setLabel() {},
+		registerProvider() {},
+		on(type, callback) {
+			expect(type).toBe("session_start");
+			start = callback;
+		},
+		async setModel(model) {
+			expect(model).toBe(next);
+			events.push("bind");
+			return true;
+		},
+		getThinkingLevel() { return "high"; },
+		setThinkingLevel(level) { events.push(level); },
+	});
+	const registry = {
+		async awaitBackgroundRefresh() { events.push("ready"); },
+		async refreshDiscoverableProviders(providers: string[], strategy: string) {
+			expect(providers).toEqual(["tokenplan"]);
+			expect(strategy).toBe("online");
+			events.push("refresh");
+		},
+		find(provider: string, id: string) {
+			expect([provider, id]).toEqual(["tokenplan", previous.id]);
+			return next;
+		},
+	};
+	for (const [model, resumed, changes] of [
+		[{ ...previous, provider: "native" }, false, []],
+		[{ ...next }, false, []],
+		[previous, true, ["bind"]],
+		[previous, false, ["bind", "low"]],
+	] as const) {
+		events.length = 0;
+		await start({}, { model, modelRegistry: registry, sessionManager: { getBranch: () => resumed ? [{ type: "message" }] : [] } });
+		expect(events).toEqual(["ready", "refresh", ...changes]);
+	}
 });
 
 test("TOKENPLAN_BASE_URL replaces the address for the provider and the model list", async () => {
