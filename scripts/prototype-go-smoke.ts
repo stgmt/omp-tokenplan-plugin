@@ -38,7 +38,7 @@ if (!models.some((model: any) => model.id === "deepseek-v4.1-flash")) {
 	throw new Error("model list did not include deepseek-v4.1-flash");
 }
 
-const usage = await registered!.config.usage.fetchUsage({ credential: key });
+const usage = await registered!.config.usage.fetchUsage({ credential: { type: "api_key", apiKey: key } });
 const used = usage.limits.map((limit: any) => limit.amount.used);
 if (used.length !== 2 || used[0] !== 25 || used[1] !== 50) {
 	throw new Error(`unexpected usage: ${JSON.stringify(used)}`);

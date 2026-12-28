@@ -10,14 +10,8 @@ export const BASE_URL_ENV_VAR = "TOKENPLAN_BASE_URL";
 export const PROVIDER = "tokenplan";
 export const ENV_VAR = "TOKENPLAN_API_KEY";
 
-const FALLBACK_CONTEXT_WINDOW = 1_048_576;
-const FALLBACK_MAX_TOKENS = 384_000;
-/**
- * Reasoning levels offered in /model: OMP's own range for openai-responses
- * plus "max", the default. The user can still pick any other level.
- */
-const THINKING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
-const DEFAULT_THINKING_LEVEL = "max";
+// Values the installed OMP protocol can represent. Never offer these by default.
+const HOST_EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** Gateway address: TOKENPLAN_BASE_URL when set (tests, staging), production otherwise. */
 export function resolveBaseUrl(): string {
@@ -30,7 +24,7 @@ export interface TokenplanModelDto {
 	name?: string;
 	description?: string;
 	limit?: { context?: number; output?: number };
-	capabilities?: { reasoning?: { supported?: boolean; effort?: string[] } };
+	capabilities?: { reasoning?: { supported?: boolean; effort?: string[]; default_effort?: string | null } };
 	modalities?: { input?: string[]; output?: string[] };
 	[key: string]: unknown;
 }
@@ -41,55 +35,110 @@ export interface ProviderModelShape {
 	name: string;
 	reasoning: boolean;
 	/** Reasoning levels for /model and the default one; reasoning models only. */
-	thinking?: { efforts: string[]; defaultLevel: string };
+	thinking?: { mode: "effort"; efforts: string[]; defaultLevel?: string; requiresEffort: boolean };
 	input: string[];
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	contextWindow: number;
 	maxTokens: number;
-	compat: { supportsReasoningEffort?: boolean; supportsStore?: boolean };
+	compat: {
+		supportsReasoningEffort: boolean;
+		supportsStore: false;
+		thinkingFormat: "openai";
+		sessionHeader: "X-Tokenplan-Session-ID";
+		reasoningDisableMode?: "none-effort";
+		extraBody?: { reasoning_effort: "none" };
+	};
 }
 
 export const FAIL_CLOSED_ERROR = "tokenplan model fetch failed; refusing to advertise unverified models";
+
+/** Leaves a catalog row out only when OMP cannot run it. An invalid policy is a contract error. */
+class UnsupportedModel extends Error {}
+
+function catalogId(dto: TokenplanModelDto): string {
+	if (typeof dto?.id !== "string" || !dto.id.trim()) throw new Error("tokenplan model entry without id");
+	return dto.id.trim();
+}
 
 /**
  * Map one gateway model DTO to a provider model entry.
  * `id` stays bare — OMP renders it as `tokenplan/<id>` from the provider name.
  */
 export function toProviderModel(dto: TokenplanModelDto): ProviderModelShape {
-	const id = String(dto.id ?? "").trim();
-	if (!id) throw new Error("tokenplan model entry without id");
-	const input = Array.isArray(dto.modalities?.input) && dto.modalities.input.length > 0
-		? dto.modalities.input.map(String)
-		: ["text"];
-	// Явный supported=false выключает reasoning; отсутствие capabilities у
-	// стоковой модели сохраняет прежний выбор владельца: reasoning с max.
-	const reasoning = dto.capabilities?.reasoning?.supported ?? true;
-	const serverEfforts = Array.isArray(dto.capabilities?.reasoning?.effort)
-		? dto.capabilities.reasoning.effort.map(String).filter(Boolean)
+	const id = catalogId(dto);
+	const policy = dto.capabilities?.reasoning;
+	const levels = policy?.effort === undefined ? [] : policy.effort;
+	const initial = policy?.default_effort;
+	if (
+		!Array.isArray(levels) ||
+		new Set(levels).size !== levels.length ||
+		levels.some((level) => level !== "none" && !HOST_EFFORTS.has(level)) ||
+		(policy !== undefined && policy?.supported !== levels.length > 0) ||
+		(levels.length ? !initial || !levels.includes(initial) : initial != null)
+	) {
+		throw new Error("invalid tokenplan reasoning policy");
+	}
+
+	// Base OpenAI rows can carry just an ID. Do not invent a window or text support.
+	if (dto.limit == null) throw new UnsupportedModel("tokenplan model has no declared limits");
+	const { context, output } = dto.limit;
+	if (
+		!context ||
+		!output ||
+		!Number.isSafeInteger(context) ||
+		!Number.isSafeInteger(output) ||
+		output < 1 ||
+		context < output
+	) {
+		throw new Error("tokenplan model is missing valid limits");
+	}
+	const input = Array.isArray(dto.modalities?.input)
+		? dto.modalities.input.filter((value) => value === "text" || value === "image")
 		: [];
-	const efforts = serverEfforts.length > 0 ? serverEfforts : [...THINKING_EFFORTS];
-	const defaultLevel = efforts.includes(DEFAULT_THINKING_LEVEL)
-		? DEFAULT_THINKING_LEVEL
-		: efforts[efforts.length - 1] ?? DEFAULT_THINKING_LEVEL;
+	const outputs = dto.modalities?.output;
+	if (!input.length || (outputs !== undefined && (!Array.isArray(outputs) || !outputs.includes("text")))) {
+		throw new UnsupportedModel("tokenplan model does not support OMP input or output");
+	}
+
+	// OMP exposes off separately from the positive effort ladder.
+	const efforts = levels.filter((level) => level !== "none");
+	const reasoning = efforts.length > 0;
+	const canDisable = levels.includes("none");
 	return {
 		id,
 		name: dto.name?.trim() || id,
 		reasoning,
-		...(reasoning ? { thinking: { efforts, defaultLevel } } : {}),
+		...(reasoning
+			? {
+					thinking: {
+						mode: "effort" as const,
+						efforts,
+						requiresEffort: !canDisable,
+						defaultLevel: initial === "none" ? "off" : (initial ?? undefined),
+					},
+				}
+			: {}),
 		input,
+		// OMP requires a cost record. Tokenplan usage comes from its own endpoint.
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: dto.limit?.context ?? FALLBACK_CONTEXT_WINDOW,
-		maxTokens: dto.limit?.output ?? FALLBACK_MAX_TOKENS,
-		compat: { supportsReasoningEffort: true, supportsStore: false },
+		contextWindow: context,
+		maxTokens: output,
+		compat: {
+			// A declared dialect prevents OMP from probing the user's paid model
+			// with different encodings before dispatching the real question.
+			thinkingFormat: "openai",
+			// Use OMP's conversation UUID, not a per-request ID or shared cache key.
+			sessionHeader: "X-Tokenplan-Session-ID",
+			supportsReasoningEffort: reasoning,
+			supportsStore: false,
+			...(canDisable ? { reasoningDisableMode: "none-effort" as const } : {}),
+			// A sole none has no positive ladder, but is still an explicit wire value.
+			...(canDisable && !reasoning ? { extraBody: { reasoning_effort: "none" as const } } : {}),
+		},
 	};
 }
 
-/**
- * GET {baseUrl}/models and map the catalog. Fail-closed: transport, status,
- * and payload-shape problems throw FAIL_CLOSED_ERROR; a malformed entry
- * (no id) throws its own error from toProviderModel. Either way the caller
- * never gets stale or partial data.
- */
+/** Refuse invalid identities, policies and empty results. Skip only incompatible rows. */
 export async function fetchModels(apiKey: string, baseUrl: string = resolveBaseUrl()): Promise<ProviderModelShape[]> {
 	const url = `${baseUrl.replace(/\/+$/, "")}/models`;
 	let res: Response;
@@ -97,6 +146,7 @@ export async function fetchModels(apiKey: string, baseUrl: string = resolveBaseU
 		res = await fetch(url, {
 			headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
 			signal: AbortSignal.timeout(15_000),
+			redirect: "error",
 		});
 	} catch {
 		throw new Error(FAIL_CLOSED_ERROR);
@@ -108,7 +158,20 @@ export async function fetchModels(apiKey: string, baseUrl: string = resolveBaseU
 	} catch {
 		throw new Error(FAIL_CLOSED_ERROR);
 	}
-	const data = (body as { data?: unknown }).data;
-	if (!Array.isArray(data) || data.length === 0) throw new Error(FAIL_CLOSED_ERROR);
-	return data.map((dto) => toProviderModel(dto as TokenplanModelDto));
+	const data = (body as { data?: unknown } | null)?.data;
+	if (!Array.isArray(data)) throw new Error(FAIL_CLOSED_ERROR);
+	const ids = new Set<string>();
+	const models: ProviderModelShape[] = [];
+	for (const dto of data) {
+		const id = catalogId(dto);
+		if (ids.has(id)) throw new Error(FAIL_CLOSED_ERROR);
+		ids.add(id);
+		try {
+			models.push(toProviderModel(dto));
+		} catch (error) {
+			if (!(error instanceof UnsupportedModel)) throw error;
+		}
+	}
+	if (!models.length) throw new Error(FAIL_CLOSED_ERROR);
+	return models;
 }

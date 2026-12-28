@@ -1,19 +1,21 @@
-/**
- * Owner decisions of 2026-09-28: the gateway address comes from
- * TOKENPLAN_BASE_URL (production when unset) and reasoning defaults to
- * "max". fetch reaches only 127.0.0.1 here, so no test can hit production.
- */
-
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import tokenplanExtension from "../src/extension.ts";
-import { toProviderModel } from "../src/model.ts";
+import { FAIL_CLOSED_ERROR, fetchModels, toProviderModel } from "../src/model.ts";
 
 const PROD = "https://tokenplan.aipomogator.ru/v1";
-const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
-const ENV_NAMES = ["TOKENPLAN_BASE_URL", "TOKENPLAN_API_KEY", "HOME", "USERPROFILE", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE", "XDG_DATA_HOME"];
+const ENV_NAMES = [
+	"TOKENPLAN_BASE_URL",
+	"TOKENPLAN_API_KEY",
+	"HOME",
+	"USERPROFILE",
+	"PI_CONFIG_DIR",
+	"OMP_PROFILE",
+	"PI_PROFILE",
+	"XDG_DATA_HOME",
+];
 
 const realFetch = globalThis.fetch;
 let savedEnv: Record<string, string | undefined>;
@@ -44,7 +46,7 @@ afterEach(() => {
 		if (savedEnv[name] === undefined) delete process.env[name];
 		else process.env[name] = savedEnv[name];
 	}
-	rmSync(home, { recursive: true, force: true });
+	rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
 interface Registered {
@@ -87,7 +89,9 @@ test("TOKENPLAN_BASE_URL replaces the address for the provider and the model lis
 		port: 0,
 		fetch(req) {
 			seen.push(`${req.method} ${new URL(req.url).pathname} ${req.headers.get("authorization")}`);
-			return Response.json({ data: [{ id: "deepseek-flash" }] });
+			return Response.json({
+				data: [{ id: "deepseek-flash", limit: { context: 7000, output: 700 }, modalities: { input: ["text"] } }],
+			});
 		},
 	});
 	try {
@@ -106,18 +110,122 @@ test("TOKENPLAN_BASE_URL replaces the address for the provider and the model lis
 	}
 });
 
-test("reasoning defaults to max, the other levels stay in /model", () => {
-	expect(toProviderModel({ id: "deepseek-flash" }).thinking).toEqual({ efforts: EFFORTS, defaultLevel: "max" });
-	expect(toProviderModel({ id: "deepseek-flash", capabilities: { reasoning: { supported: true } } }).thinking).toEqual({
-		efforts: EFFORTS,
-		defaultLevel: "max",
-	});
+const base = { id: "custom-model", limit: { context: 8192, output: 1024 }, modalities: { input: ["text", "image"] } };
+
+test("advertise only declared levels and the server default", () => {
+	for (const [effort, chosen] of [
+		[["low", "high", "max"], "low"],
+		[["medium", "high"], "high"],
+		[["minimal"], "minimal"],
+	] as const) {
+		const m = toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: [...effort], default_effort: chosen } },
+		});
+		expect(m.thinking).toMatchObject({ mode: "effort", efforts: [...effort], defaultLevel: chosen });
+		expect(m.reasoning).toBe(true);
+		expect(m.compat.sessionHeader).toBe("X-Tokenplan-Session-ID");
+		expect(m.contextWindow).toBe(8192);
+		expect(m.maxTokens).toBe(1024);
+		expect(m.input).toEqual(["text", "image"]);
+	}
+});
+
+test("incomplete or conflicting records never advertise invented limits or levels", () => {
+	expect(() => toProviderModel({ id: "bare" })).toThrow();
+	for (const effort of [[], ["low", "low"], ["other"], ["low", "other"]]) {
+		expect(() => toProviderModel({ ...base, capabilities: { reasoning: { supported: true, effort } } })).toThrow();
+	}
+	expect(() =>
+		toProviderModel({
+			...base,
+			capabilities: { reasoning: { supported: true, effort: ["high"], default_effort: "low" } },
+		}),
+	).toThrow();
+	expect(() => toProviderModel({ ...base, modalities: { input: ["audio"] } })).toThrow();
+	expect(() => toProviderModel({ ...base, limit: { context: 10, output: 20 } })).toThrow();
+	expect(toProviderModel(base).thinking).toBeUndefined();
 });
 
 test("a model without reasoning gets no reasoning level", () => {
-	const model = toProviderModel({ id: "plain", capabilities: { reasoning: { supported: false, effort: [] } } });
+	const model = toProviderModel({
+		...base,
+		id: "plain",
+		capabilities: { reasoning: { supported: false, effort: [] } },
+	});
 	expect(model.reasoning).toBe(false);
+	expect(model.compat.sessionHeader).toBe("X-Tokenplan-Session-ID");
 	expect(model.thinking).toBeUndefined();
+});
+
+test("the server can offer off, including as the default or the only option", () => {
+	const off = toProviderModel({
+		...base,
+		capabilities: {
+			reasoning: {
+				supported: true,
+				effort: ["none", "high"],
+				default_effort: "none",
+			},
+		},
+	});
+	expect(off.thinking).toEqual({ mode: "effort", efforts: ["high"], requiresEffort: false, defaultLevel: "off" });
+	expect(off.compat).toMatchObject({ thinkingFormat: "openai", reasoningDisableMode: "none-effort" });
+	const fixed = toProviderModel({
+		...base,
+		capabilities: {
+			reasoning: {
+				supported: true,
+				effort: ["none"],
+				default_effort: "none",
+			},
+		},
+	});
+	expect(fixed.thinking).toBeUndefined();
+	expect(fixed.compat.extraBody).toEqual({ reasoning_effort: "none" });
+});
+
+test("mixed catalogs retain compatible rows without borrowing metadata from other models", async () => {
+	let data: unknown[] = [
+		{ id: "bare" },
+		{ ...base, id: "voice", modalities: { input: ["audio"] } },
+		{ ...base, id: "voice-output", modalities: { input: ["text"], output: ["audio"] } },
+		{
+			...base,
+			id: "ok",
+			capabilities: { reasoning: { supported: true, effort: ["max", "medium"], default_effort: "max" } },
+		},
+	];
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data }) });
+	try {
+		const read = () => fetchModels("fixture", `http://127.0.0.1:${server.port}/v1`);
+		const result = await read();
+		expect(result.map((m) => m.id)).toEqual(["ok"]);
+		expect(result[0]?.thinking).toMatchObject({
+			efforts: ["max", "medium"],
+			defaultLevel: "max",
+			requiresEffort: true,
+		});
+		data = data.slice(0, 3);
+		await expect(read()).rejects.toThrow(FAIL_CLOSED_ERROR);
+		for (const rows of [[], [base, base], [base, { id: base.id }], [base, null], [base, { id: 8 }]]) {
+			data = rows;
+			await expect(read()).rejects.toThrow();
+		}
+		for (const reasoning of [
+			{ supported: true, effort: ["low"] },
+			{ supported: false, effort: ["low"], default_effort: "low" },
+			{ supported: true, effort: ["other"], default_effort: "other" },
+			{ supported: true, effort: ["high", "high"], default_effort: "high" },
+			{ supported: true, effort: ["high"], default_effort: "low" },
+		]) {
+			data = [base, { ...base, id: "broken", capabilities: { reasoning } }];
+			await expect(read()).rejects.toThrow("invalid tokenplan reasoning policy");
+		}
+		expect(blocked).toEqual([]);
+	} finally {
+		server.stop(true);
+	}
 });
 
 test("catalog-shaped DTO maps name, limit, modalities and server efforts", () => {
@@ -126,12 +234,12 @@ test("catalog-shaped DTO maps name, limit, modalities and server efforts", () =>
 		name: "DeepSeek V4.1 Flash",
 		description: "October 17 update",
 		limit: { context: 1000000, output: 384000 },
-		capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"] } },
+		capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"], default_effort: "high" } },
 		modalities: { input: ["text", "image"], output: ["text"] },
 	});
 	expect(model.name).toBe("DeepSeek V4.1 Flash");
 	expect(model.contextWindow).toBe(1000000);
 	expect(model.maxTokens).toBe(384000);
 	expect(model.input).toEqual(["text", "image"]);
-	expect(model.thinking).toEqual({ efforts: ["low", "high", "max"], defaultLevel: "max" });
+	expect(model.thinking).toMatchObject({ efforts: ["low", "high", "max"], defaultLevel: "high" });
 });

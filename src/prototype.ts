@@ -29,7 +29,7 @@ interface ProviderRegistration {
 	};
 	usage: {
 		id: string;
-		fetchUsage(params: { credential: string }): Promise<UsageReport>;
+		fetchUsage(params: { credential: UsageCredential }): Promise<UsageReport | null>;
 	};
 }
 
